@@ -1,0 +1,21 @@
+# 构建产物
+build/
+build-module/
+dist/
+*.apk
+*.idsig
+
+# 签名密钥（绝不入库）
+*.jks
+*.keystore
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+pc/runtime/
+
+# 运行产物
+pc/work/
+pc/导出/
+*.plain.db
