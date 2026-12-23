@@ -25,6 +25,15 @@ public class Prefs {
         sp(c).edit().putString("block", v).apply();
     }
 
+    /** 上次成功解密用过的密钥，下次自动填入 */
+    public static String lastKey(Context c) {
+        return sp(c).getString("last_key", "");
+    }
+
+    public static void setLastKey(Context c, String v) {
+        sp(c).edit().putString("last_key", v).apply();
+    }
+
     public static boolean isBlocked(Context c, String content) {
         String raw = blockKeywords(c);
         if (raw == null || raw.trim().isEmpty() || content == null) return false;

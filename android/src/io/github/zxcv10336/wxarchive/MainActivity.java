@@ -94,7 +94,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.btnImport).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                pickJson();
+                chooseImport();
             }
         });
     }
@@ -144,6 +144,25 @@ public class MainActivity extends Activity {
 
         tvEmpty.setVisibility(data.isEmpty() ? View.VISIBLE : View.GONE);
         list.setVisibility(data.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void chooseImport() {
+        new AlertDialog.Builder(this)
+                .setTitle("导入")
+                .setItems(new String[]{
+                        "从微信备份数据库导入（自动解密 · 按昵称）",
+                        "从 JSON / CSV 导出文件导入"}, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) {
+                            startActivity(new Intent(MainActivity.this, BackupImportActivity.class));
+                        } else {
+                            pickJson();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void pickJson() {

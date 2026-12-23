@@ -184,6 +184,17 @@ public class ArchiveDb extends SQLiteOpenHelper {
         db.execSQL("DELETE FROM chats");
     }
 
+    /** 批量导入时包一个事务，避免几万条逐条提交 */
+    public void beginBulk() {
+        getWritableDatabase().beginTransaction();
+    }
+
+    public void endBulk(boolean success) {
+        SQLiteDatabase db = getWritableDatabase();
+        if (success) db.setTransactionSuccessful();
+        db.endTransaction();
+    }
+
     public int bulkInsert(List<Model.Msg> list) {
         int n = 0;
         for (Model.Msg m : list) {

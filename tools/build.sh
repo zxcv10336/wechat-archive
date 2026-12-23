@@ -54,15 +54,16 @@ cp "$OUT/base.apk" "$OUT/unsigned.apk"
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 echo "[6/6] 签名"
-KS=$ROOT/tools/wxarchive.jks
+KS=${KS_PATH:-$ROOT/tools/wxarchive.jks}
+KS_PASS=${KS_PASS:?先 export KS_PASS=你自己签名库的密码}
 if [ ! -f "$KS" ]; then
   "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$KS" -alias wxarchive \
     -keyalg RSA -keysize 2048 -validity 10000 \
-    -storepass wxarchive2026 -keypass wxarchive2026 \
+    -storepass "$KS_PASS" -keypass "$KS_PASS" \
     -dname "CN=WeChatArchive, OU=Personal, O=ShengQing, L=Linfen, ST=Shanxi, C=CN" >/dev/null 2>&1
 fi
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias wxarchive \
-  --ks-pass pass:wxarchive2026 --key-pass pass:wxarchive2026 \
+  --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
   --min-sdk-version 24 --v1-signing-enabled true --v2-signing-enabled true \
   --out "$DIST/$APK_NAME" "$OUT/aligned.apk"
 
