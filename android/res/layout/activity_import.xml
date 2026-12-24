@@ -96,6 +96,36 @@
         android:textColorHint="@color/sub"
         android:textSize="13sp" />
 
+    <EditText
+        android:id="@+id/etImei"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginLeft="16dp"
+        android:layout_marginRight="16dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_card"
+        android:hint="原手机 IMEI（拨号 *#06# 查；不确定就留空）"
+        android:inputType="text"
+        android:padding="12dp"
+        android:textColor="@color/text"
+        android:textColorHint="@color/sub"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/btnAuto"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginLeft="16dp"
+        android:layout_marginRight="16dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_btn_ghost"
+        android:gravity="center"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp"
+        android:text="没有密钥？用备份里的登录信息自动推算"
+        android:textColor="@color/text"
+        android:textSize="13sp" />
+
     <TextView
         android:id="@+id/btnGo"
         android:layout_width="match_parent"

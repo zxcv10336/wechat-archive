@@ -37,9 +37,11 @@ public class BackupImportActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<File> picked = new ArrayList<File>();
+    private final List<File> clues = new ArrayList<File>();
 
     private TextView tvLog;
     private EditText etKey;
+    private EditText etImei;
     private ScrollView scroll;
     private volatile boolean running;
 
@@ -50,6 +52,7 @@ public class BackupImportActivity extends Activity {
 
         tvLog = (TextView) findViewById(R.id.tvLog);
         etKey = (EditText) findViewById(R.id.etKey);
+        etImei = (EditText) findViewById(R.id.etImei);
         scroll = (ScrollView) findViewById(R.id.scroll);
 
         etKey.setText(Prefs.lastKey(this));
@@ -72,6 +75,13 @@ public class BackupImportActivity extends Activity {
             @Override
             public void onClick(View v) {
                 pickDir();
+            }
+        });
+
+        findViewById(R.id.btnAuto).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                autoKey();
             }
         });
 
@@ -132,7 +142,8 @@ public class BackupImportActivity extends Activity {
                     picked.clear();
                     if (name.toLowerCase().endsWith(".zip")) {
                         log("压缩包，正在展开里面的库…");
-                        List<File> inner = unzip(f);
+                        clues.clear();
+                        List<File> inner = unzip(f, clues);
                         f.delete();
                         picked.addAll(inner);
                         for (File x : inner) log("已展开：" + x.getName() + "（" + mb(x.length()) + "）");
@@ -141,6 +152,7 @@ public class BackupImportActivity extends Activity {
                         picked.add(f);
                         log("已选：" + f.getName() + "（" + mb(f.length()) + "）");
                     }
+                    if (!clues.isEmpty()) log("顺带找到 " + clues.size() + " 个登录信息文件，可用于推算密钥。");
                     log("点「开始解析」入库。");
                 } catch (final Throwable t) {
                     log("读取失败：" + t.getMessage());
@@ -162,12 +174,17 @@ public class BackupImportActivity extends Activity {
                         return;
                     }
                     picked.clear();
+                    clues.clear();
                     for (String[] d : docs) {
                         Uri docUri = DocumentsContract.buildDocumentUriUsingTree(tree, d[0]);
                         try {
                             File f = copyIn(docUri, d[1]);
+                            if (d[1].toLowerCase().endsWith(".xml")) {
+                                clues.add(f);
+                                continue;
+                            }
                             if (d[1].toLowerCase().endsWith(".zip")) {
-                                List<File> inner = unzip(f);
+                                List<File> inner = unzip(f, clues);
                                 f.delete();
                                 picked.addAll(inner);
                                 log("压缩包 " + d[1] + " → 展开 " + inner.size() + " 个库");
@@ -183,6 +200,7 @@ public class BackupImportActivity extends Activity {
                             log("读取失败：" + d[1] + "：" + t.getMessage());
                         }
                     }
+                    if (!clues.isEmpty()) log("顺带找到 " + clues.size() + " 个登录信息文件，没密钥可以点「自动推算」。");
                     log(picked.isEmpty() ? "没有可用的库。" : "共 " + picked.size() + " 个，点「开始解析」。");
                 } catch (final Throwable t) {
                     log("扫描失败：" + t.getMessage());
@@ -216,6 +234,13 @@ public class BackupImportActivity extends Activity {
                 if (name == null) continue;
                 String lower = name.toLowerCase();
                 if (lower.endsWith("-wal") || lower.endsWith("-shm") || lower.endsWith("-journal")) continue;
+                boolean prefs = lower.endsWith(".xml")
+                        && (id.toLowerCase().contains("shared_prefs")
+                        || lower.contains("auth_info") || lower.contains("system_config"));
+                if (prefs) {
+                    out.add(new String[]{id, name});
+                    continue;
+                }
                 if (lower.endsWith(".zip")) {
                     out.add(new String[]{id, name});
                     continue;
@@ -287,7 +312,7 @@ public class BackupImportActivity extends Activity {
         return out;
     }
 
-    private List<File> unzip(File zip) throws Exception {
+    private List<File> unzip(File zip, List<File> clueOut) throws Exception {
         List<File> out = new ArrayList<File>();
         File dir = new File(getFilesDir(), "import");
         if (!dir.exists()) dir.mkdirs();
@@ -302,7 +327,11 @@ public class BackupImportActivity extends Activity {
                 if (e.isDirectory()) continue;
                 String n = e.getName() == null ? "" : e.getName();
                 String lower = n.toLowerCase();
-                if (!(lower.endsWith(".db") || lower.endsWith(".sqlite") || lower.contains("enmicromsg"))) {
+                boolean isXml = lower.endsWith(".xml")
+                        && (lower.contains("shared_prefs") || lower.contains("auth_info")
+                        || lower.contains("system_config"));
+                if (!isXml
+                        && !(lower.endsWith(".db") || lower.endsWith(".sqlite") || lower.contains("enmicromsg"))) {
                     continue;
                 }
                 File f = new File(dir, safe(new File(n).getName()));
@@ -313,8 +342,13 @@ public class BackupImportActivity extends Activity {
                 } finally {
                     fos.close();
                 }
-                if (f.length() > 8192) out.add(f);
-                else f.delete();
+                if (isXml) {
+                    clueOut.add(f);
+                } else if (f.length() > 8192) {
+                    out.add(f);
+                } else {
+                    f.delete();
+                }
             }
         } finally {
             zin.close();
@@ -324,6 +358,78 @@ public class BackupImportActivity extends Activity {
 
     private static String safe(String name) {
         return name.replaceAll("[^\\w\\.\\-]", "_");
+    }
+
+    // ------------------------------------------------------------------ 自动推算密钥
+
+    private void autoKey() {
+        if (running) return;
+        if (clues.isEmpty()) {
+            toast("这个备份里没有 shared_prefs 登录信息，推不出来");
+            log("");
+            log("没找到登录信息文件（shared_prefs/*.xml）。换个思路：");
+            log("· 原手机是旧版微信，选「整个装备份的文件夹」再试，别只选单个 .db；");
+            log("· 有 root 机或电脑，用 PC 端工具取 32 字节原始密钥；");
+            log("· 微信自带「备份到电脑」的备份包任何工具都解不开，只能用微信自己恢复。");
+            return;
+        }
+        final String manual = etImei.getText() == null ? "" : etImei.getText().toString().trim();
+        log("");
+        log("=== 自动推算密钥 ===");
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    KeyFinder.Info info = KeyFinder.scan(clues);
+                    log("登录信息文件：" + info.files);
+                    log("uin：" + (info.uins.isEmpty() ? "没找到" : info.uins.toString()));
+                    log("设备号：" + (info.devices.isEmpty() ? "没找到" : info.devices.toString()));
+
+                    if (!info.usable()) {
+                        log("没有 uin 就推不出来。可以手填密钥，或用 PC 端取。");
+                        return;
+                    }
+                    List<String> cands = KeyFinder.candidates(info, manual);
+                    if (cands.isEmpty()) {
+                        log("有 uin 但缺 IMEI：在上面「原手机 IMEI」里填上（拨号 *#06#），再点一次。");
+                        return;
+                    }
+
+                    List<File> encs = new ArrayList<File>();
+                    for (File f : picked) if (!SqlCipher.isPlainSqlite(f)) encs.add(f);
+                    if (encs.isEmpty()) {
+                        log("现在还没有选加密库，先选文件或文件夹。");
+                        return;
+                    }
+
+                    for (String k : cands) {
+                        for (File f : encs) {
+                            SqlCipher.Params p = SqlCipher.probePass(f, k);
+                            if (p != null) {
+                                log("命中：" + k + "（" + p.label + "，迭代 " + SqlCipher.lastIterations() + "）");
+                                Prefs.setLastKey(BackupImportActivity.this, k);
+                                final String kk = k;
+                                ui.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        etKey.setText(kk);
+                                        toast("已推出密钥，点「开始解析」");
+                                    }
+                                });
+                                return;
+                            }
+                        }
+                        log("试 " + k + " → 不对");
+                    }
+                    log("都对不上。两种可能：");
+                    log("1) IMEI 不对（换手机、刷机都会变），试试原始那台机器的；");
+                    log("2) 这版微信不是 7 位口令，8.x 用的是 32 字节原始密钥，只能从内存取（PC 端工具或 root 机）。");
+                } catch (final Throwable t) {
+                    log("推算出错：" + t.getMessage());
+                }
+            }
+        }).start();
     }
 
     // ------------------------------------------------------------------ 解析
@@ -441,7 +547,9 @@ public class BackupImportActivity extends Activity {
                 } finally {
                     for (File f : ready) if (f.getName().endsWith(".plain.db")) f.delete();
                     for (File f : picked) f.delete();
+                    for (File f : clues) f.delete();
                     picked.clear();
+                    clues.clear();
                     running = false;
                 }
             }
