@@ -179,7 +179,8 @@ public class BackupImportActivity extends Activity {
                         Uri docUri = DocumentsContract.buildDocumentUriUsingTree(tree, d[0]);
                         try {
                             File f = copyIn(docUri, d[1]);
-                            if (d[1].toLowerCase().endsWith(".xml")) {
+                            if (d[1].toLowerCase().endsWith(".xml")
+                                    || d[1].toLowerCase().endsWith("sysinfo.dat")) {
                                 clues.add(f);
                                 continue;
                             }
@@ -234,9 +235,11 @@ public class BackupImportActivity extends Activity {
                 if (name == null) continue;
                 String lower = name.toLowerCase();
                 if (lower.endsWith("-wal") || lower.endsWith("-shm") || lower.endsWith("-journal")) continue;
-                boolean prefs = lower.endsWith(".xml")
+                boolean prefs = (lower.endsWith(".xml")
                         && (id.toLowerCase().contains("shared_prefs")
-                        || lower.contains("auth_info") || lower.contains("system_config"));
+                        || lower.contains("auth_info") || lower.contains("system_config")))
+                        || lower.endsWith("sysinfo.dat")
+                        || lower.equals("deviceinfo.dat");
                 if (prefs) {
                     out.add(new String[]{id, name});
                     continue;
@@ -327,9 +330,10 @@ public class BackupImportActivity extends Activity {
                 if (e.isDirectory()) continue;
                 String n = e.getName() == null ? "" : e.getName();
                 String lower = n.toLowerCase();
-                boolean isXml = lower.endsWith(".xml")
+                boolean isXml = (lower.endsWith(".xml")
                         && (lower.contains("shared_prefs") || lower.contains("auth_info")
-                        || lower.contains("system_config"));
+                        || lower.contains("system_config")))
+                        || lower.endsWith("sysinfo.dat");
                 if (!isXml
                         && !(lower.endsWith(".db") || lower.endsWith(".sqlite") || lower.contains("enmicromsg"))) {
                     continue;
@@ -365,12 +369,12 @@ public class BackupImportActivity extends Activity {
     private void autoKey() {
         if (running) return;
         if (clues.isEmpty()) {
-            toast("这个备份里没有 shared_prefs 登录信息，推不出来");
+            toast("没找到登录信息文件，选上一层文件夹再试");
             log("");
-            log("没找到登录信息文件（shared_prefs/*.xml）。换个思路：");
-            log("· 原手机是旧版微信，选「整个装备份的文件夹」再试，别只选单个 .db；");
-            log("· 有 root 机或电脑，用 PC 端工具取 32 字节原始密钥；");
-            log("· 微信自带「备份到电脑」的备份包任何工具都解不开，只能用微信自己恢复。");
+            log("没有 shared_prefs，也没有 sysinfo.dat，推不出 uin。");
+            log("· 往上选一层：选 `com.tencent.mm` 或 `MicroMsg` 的**上一级文件夹**，别只选某个人目录；");
+            log("· 或者直接用「原手机 IMEI」+ 手填密钥；");
+            log("· 实在没有，就用 PC 端工具从电脑微信取密钥。");
             return;
         }
         final String manual = etImei.getText() == null ? "" : etImei.getText().toString().trim();
@@ -386,11 +390,12 @@ public class BackupImportActivity extends Activity {
                     log("uin：" + (info.uins.isEmpty() ? "没找到" : info.uins.toString()));
                     log("设备号：" + (info.devices.isEmpty() ? "没找到" : info.devices.toString()));
 
+                    List<String> cands = info.usable()
+                            ? KeyFinder.candidates(info, manual)
+                            : KeyFinder.blindCandidates(clues, manual);
                     if (!info.usable()) {
-                        log("没有 uin 就推不出来。可以手填密钥，或用 PC 端取。");
-                        return;
+                        log("没找到明确的 uin，改用「盲试」：把文件里出现的数字都当 uin 试一遍。");
                     }
-                    List<String> cands = KeyFinder.candidates(info, manual);
                     if (cands.isEmpty()) {
                         log("有 uin 但缺 IMEI：在上面「原手机 IMEI」里填上（拨号 *#06#），再点一次。");
                         return;
@@ -398,11 +403,19 @@ public class BackupImportActivity extends Activity {
 
                     List<File> encs = new ArrayList<File>();
                     for (File f : picked) if (!SqlCipher.isPlainSqlite(f)) encs.add(f);
+                    java.util.Collections.sort(encs, new java.util.Comparator<File>() {
+                        @Override
+                        public int compare(File a, File b) {
+                            return Long.compare(b.length(), a.length());
+                        }
+                    });
                     if (encs.isEmpty()) {
                         log("现在还没有选加密库，先选文件或文件夹。");
                         return;
                     }
 
+                    int tried = 0;
+                    log("候选密钥 " + cands.size() + " 个，开始校验（最坏要一会儿）");
                     for (String k : cands) {
                         for (File f : encs) {
                             SqlCipher.Params p = SqlCipher.probePass(f, k);
@@ -420,7 +433,8 @@ public class BackupImportActivity extends Activity {
                                 return;
                             }
                         }
-                        log("试 " + k + " → 不对");
+                        tried++;
+                        if (tried % 25 == 0) log("已试 " + tried + " 个候选…");
                     }
                     log("都对不上。两种可能：");
                     log("1) IMEI 不对（换手机、刷机都会变），试试原始那台机器的；");

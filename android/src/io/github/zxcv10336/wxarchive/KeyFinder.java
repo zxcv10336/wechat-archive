@@ -10,9 +10,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 从备份里翻线索：微信会把登录信息写在 shared_prefs/*.xml 里，
- * 其中 uin 一定在，老版本还能翻到 imei / deviceid。
- * 靠这两个值就能按老算法 md5(imei + uin)[:7] 推出 7 位密钥。
+ * 从备份里翻线索，推老版本的 7 位密钥：md5(imei + uin)[:7]。
+ *
+ * 线索来源按可靠性排序：
+ *   1. shared_prefs/auth_info_key_prefs.xml 里的 _auth_uin
+ *   2. shared_prefs/system_config_prefs.xml 里的 imei / deviceid
+ *   3. MicroMsg 下的 sysinfo.dat 之类二进制文件里偶然留存的号
+ *   4. 兜底：任何 15 位数字当 IMEI、任何 5~12 位数字当 uin，全部拿去校验库（校验不过就丢）
  */
 public class KeyFinder {
 
@@ -26,66 +30,102 @@ public class KeyFinder {
         }
     }
 
-    // <int name="_auth_uin" value="123456789" /> / <string name="uin">123456789</string>
-    private static final Pattern UIN = Pattern.compile(
+    private static final Pattern NAMED_UIN = Pattern.compile(
             "name=\"([^\"]*uin[^\"]*)\"[^>]*?(?:value=\"([^\"]*)\"|>([^<]*)<)",
             Pattern.CASE_INSENSITIVE);
 
-    private static final Pattern DEVICE = Pattern.compile(
+    private static final Pattern NAMED_DEVICE = Pattern.compile(
             "name=\"([^\"]*(?:imei|deviceid|android_id|device_id)[^\"]*)\"[^>]*?(?:value=\"([^\"]*)\"|>([^<]*)<)",
             Pattern.CASE_INSENSITIVE);
 
-    public static Info scan(List<File> xmlFiles) {
+    private static final Pattern IMEI_LIKE = Pattern.compile("(?<!\\d)(\\d{15})(?!\\d)");
+    private static final Pattern UIN_LIKE = Pattern.compile("(?i)(?:uin|_auth_uin|last_login_uin)[^0-9]{0,12}(\\d{5,12})");
+    private static final Pattern ANY_NUM = Pattern.compile("(?<!\\d)(\\d{6,12})(?!\\d)");
+
+    private static final int MAX_EACH = 12;
+
+    public static Info scan(List<File> files) {
         Info info = new Info();
-        for (File f : xmlFiles) {
+        for (File f : files) {
             String text = read(f);
             if (text == null || text.isEmpty()) continue;
             info.files.add(f.getName());
-            collect(UIN, text, info.uins);
-            collect(DEVICE, text, info.devices);
+            String lower = f.getName().toLowerCase();
+
+            if (lower.endsWith(".xml")) {
+                collectNamed(NAMED_UIN, text, info.uins);
+                collectNamed(NAMED_DEVICE, text, info.devices);
+            }
+            // 二进制里也扫一遍：老版本 sysinfo.dat 会留 IMEI
+            Matcher m = IMEI_LIKE.matcher(text);
+            while (m.find() && info.devices.size() < MAX_EACH) info.devices.add(m.group(1));
+            m = UIN_LIKE.matcher(text);
+            while (m.find() && info.uins.size() < MAX_EACH) info.uins.add(m.group(1));
         }
         return info;
     }
 
-    private static void collect(Pattern p, String text, Set<String> out) {
+    /** 候选密钥：uin × (imei / deviceid)，手填的 IMEI 排最前 */
+    public static List<String> candidates(Info info, String manualImei) {
+        List<String> out = new ArrayList<String>();
+        List<String> devices = new ArrayList<String>();
+        if (manualImei != null && !manualImei.trim().isEmpty()) {
+            String m = manualImei.trim().replaceAll("[^0-9a-zA-Z]", "");
+            if (!m.isEmpty()) devices.add(m);
+        }
+        devices.addAll(info.devices);
+        for (String uin : info.uins) {
+            for (String dev : devices) {
+                String k = SqlCipher.legacyKey(dev, uin);
+                if (k != null && !out.contains(k)) out.add(k);
+                if (out.size() >= 300) return out;
+            }
+        }
+        return out;
+    }
+
+    /** 连 uin 都没有时，把任意 6~12 位数字都当 uin 试（靠库校验兜底） */
+    public static List<String> blindCandidates(List<File> files, String manualImei) {
+        Set<String> nums = new LinkedHashSet<String>();
+        for (File f : files) {
+            String text = read(f);
+            if (text == null) continue;
+            Matcher m = ANY_NUM.matcher(text);
+            while (m.find() && nums.size() < MAX_EACH) nums.add(m.group(1));
+        }
+        Info info = new Info();
+        info.uins.addAll(nums);
+        if (manualImei != null) info.devices.add(manualImei.trim());
+        return candidates(info, manualImei);
+    }
+
+    private static void collectNamed(Pattern p, String text, Set<String> out) {
         Matcher m = p.matcher(text);
         while (m.find()) {
             String v = m.group(2) != null ? m.group(2) : m.group(3);
             if (v == null) continue;
             v = v.trim();
             if (v.isEmpty() || v.length() > 32) continue;
-            if (v.matches("\\d{4,20}") || v.matches("[0-9a-fA-F]{8,20}")) out.add(v);
-        }
-    }
-
-    /** 候选密钥：uin × (imei / deviceid)，再加一版只有 uin 的兜底 */
-    public static List<String> candidates(Info info, String manualImei) {
-        List<String> out = new ArrayList<String>();
-        List<String> devices = new ArrayList<String>(info.devices);
-        if (manualImei != null && !manualImei.trim().isEmpty()) {
-            devices.add(0, manualImei.trim());
-        }
-        for (String uin : info.uins) {
-            for (String dev : devices) {
-                String k = SqlCipher.legacyKey(dev, uin);
-                if (k != null && !out.contains(k)) out.add(k);
+            if (v.matches("\\d{4,20}") || v.matches("[0-9a-fA-F]{8,20}")) {
+                if (out.size() < MAX_EACH) out.add(v);
             }
         }
-        return out;
     }
 
     private static String read(File f) {
         FileInputStream in = null;
         try {
             in = new FileInputStream(f);
-            byte[] buf = new byte[(int) Math.min(f.length(), 512 * 1024)];
+            int n = (int) Math.min(f.length(), 256 * 1024);
+            byte[] buf = new byte[n];
             int off = 0;
-            while (off < buf.length) {
-                int r = in.read(buf, off, buf.length - off);
+            while (off < n) {
+                int r = in.read(buf, off, n - off);
                 if (r <= 0) break;
                 off += r;
             }
-            return new String(buf, 0, off, "UTF-8");
+            // 二进制里 ASCII 数字与属性名同样能取到，所以按 Latin-1 读，不做多字节解码
+            return new String(buf, 0, off, "ISO-8859-1");
         } catch (Throwable t) {
             return null;
         } finally {
