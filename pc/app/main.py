@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 try:
     sys.stdout.reconfigure(errors="replace")
@@ -55,7 +55,7 @@ def decrypt_one(db_path, key, workdir, log=print):
     if not cipher.inspect_plain(out):
         raise RuntimeError("解密产物校验失败，可能参数不匹配")
 
-    msgs = list(wxdb.iter_messages(out, log=log))
+    msgs = list(wxdb.iter_messages(out, log=log, origin=db_path))
     log("  %s → %d 页，%d 条消息，用时 %.1fs" % (os.path.basename(db_path), pages, len(msgs), time.time() - t0))
     return out, msgs, ps
 
@@ -156,7 +156,18 @@ def interactive():
             run_pipeline(target)
 
         elif choice == "2":
-            p = input("数据库路径: ").strip().strip('"')
+            p = input("数据库路径或文件夹: ").strip().strip('"').strip("'")
+            if os.path.isdir(p):
+                found = wxdb.dbs_in(p)
+                if not found:
+                    print("这个文件夹里没找到 .db")
+                    pause()
+                    continue
+                print("\n找到 %d 个 .db，先用最大的消息库：" % len(found))
+                for q, size in found[:8]:
+                    print("  %8.1f MB  %s" % (size / 1024 / 1024, q))
+                run_pipeline(found[0][0])
+                continue
             if os.path.isfile(p):
                 run_pipeline(p)
             else:
@@ -186,7 +197,18 @@ def run_pipeline(db_path, key=None):
 
     print("\n[2/3] 解密并解析")
     work = os.path.join(ROOT, "work")
-    plain, msgs, ps = decrypt_one(db_path, key, work)
+    shards = wxdb.sibling_shards(db_path)
+    if len(shards) > 1:
+        print("  同一目录还有分片，一起处理：共 %d 个库" % len(shards))
+    msgs = []
+    for i, one in enumerate(shards, 1):
+        try:
+            if len(shards) > 1:
+                print("  [%d/%d] %s" % (i, len(shards), os.path.basename(one)))
+            plain, part, ps = decrypt_one(one, key, work)
+            msgs.extend(part)
+        except Exception as e:
+            print("   跳过：%s" % e)
     if not msgs:
         print("  没有解析到消息，可能是空的库或结构不支持")
         pause()
@@ -250,7 +272,14 @@ def main():
     banner()
     if key is None:
         key = key_from_memory(args.db)
-    plain, msgs, ps = decrypt_one(args.db, key, os.path.join(ROOT, "work"))
+    import wxdb
+    msgs = []
+    for one in wxdb.sibling_shards(args.db):
+        try:
+            plain, part, ps = decrypt_one(one, key, os.path.join(ROOT, "work"))
+            msgs.extend(part)
+        except Exception as e:
+            print("  跳过 %s：%s" % (os.path.basename(one), e))
     formats = [f.strip() for f in args.formats.split(",") if f.strip()]
     made = export_all(msgs, args.out, formats, args.split)
     print("生成 %d 个文件：" % len(made))

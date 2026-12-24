@@ -8,6 +8,7 @@
 归一化后的每条消息：{chat, sender, content, type, ts}
 """
 
+import hashlib
 import os
 import re
 import sqlite3
@@ -49,6 +50,195 @@ def pick(cols, candidates):
         if cand.lower() in low:
             return low[cand.lower()]
     return None
+
+
+def is_4x(con):
+    """4.x 用 Name2Id + 每会话一张 Msg_<md5> 表；3.x 是一张 MSG 表"""
+    for t in table_names(con):
+        if t.lower() == "name2id" or t.startswith("Msg_"):
+            return True
+    return False
+
+
+def load_name2id(con):
+    """4.x：rowid -> wxid"""
+    mapping = {}
+    for t in table_names(con):
+        if t.lower() != "name2id":
+            continue
+        cols = columns(con, t)
+        col = pick(cols, ("user_name", "username", "name"))
+        if not col:
+            continue
+        try:
+            for rid, name in con.execute('SELECT rowid, "%s" FROM "%s"' % (col, t)):
+                if name:
+                    mapping[int(rid)] = str(name)
+        except Exception:
+            continue
+    return mapping
+
+
+def own_wxid(db_path):
+    """从路径里认出自己的 wxid（xwechat_files/wxid_xxx_abcd/db_storage/...）"""
+    for part in os.path.abspath(db_path).replace("\\", "/").split("/"):
+        if part.startswith("wxid_") and not part.lower().endswith(".db"):
+            return part
+    return None
+
+
+def _md5map(names):
+    m = {}
+    for n in names:
+        if not n:
+            continue
+        m[hashlib.md5(str(n).encode("utf-8")).hexdigest()] = str(n)
+    return m
+
+
+def decode_content(raw):
+    """4.x 的长内容可能是 zstd 压缩的 BLOB，能解就解，不能解给占位"""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, (bytes, bytearray)):
+        data = bytes(raw)
+        try:
+            import zlib
+            return zlib.decompress(data).decode("utf-8", "replace")
+        except Exception:
+            pass
+        try:
+            import zstandard
+            return zstandard.ZstdDecompressor().decompress(data, max_output_size=8 << 20).decode("utf-8", "replace")
+        except Exception:
+            pass
+        for enc in ("utf-8", "gbk"):
+            try:
+                text = data.decode(enc)
+                if text.strip():
+                    return text
+            except Exception:
+                continue
+        return "[压缩内容]"
+    return str(raw)
+
+
+def iter_messages_4x(db_path, contacts, log=print, origin=None):
+    """4.x：遍历所有 Msg_ 表，real_sender_id 走 Name2Id 翻译"""
+    con = connect(db_path)
+    try:
+        name2id = load_name2id(con)
+        pool = set(name2id.values()) | set(contacts.keys()) | set(contacts.values())
+        md5map = _md5map(pool)
+        mine = own_wxid(origin or db_path)
+
+        tables = [t for t in table_names(con) if t.startswith("Msg_")]
+        if not tables:
+            return
+        log("  4.x 结构：%d 个会话表，Name2Id %d 条" % (len(tables), len(name2id)))
+        unknown = 0
+        for t in tables:
+            suffix = t[4:].lower()
+            chat_id = md5map.get(suffix)
+            if not chat_id:
+                chat_id = md5map.get(hashlib.md5(suffix.encode()).hexdigest())
+            cols = columns(con, t)
+            c_content = pick(cols, CONTENT_COLS)
+            c_time = pick(cols, TIME_COLS)
+            c_type = pick(cols, TYPE_COLS)
+            c_sid = pick(cols, SENDER_COLS)
+            c_comp = pick(cols, ("compress_content", "CompressContent", "compressed_content"))
+            if not c_content or not c_time:
+                continue
+            if not chat_id:
+                unknown += 1
+                chat_id = "(未识别会话 %s)" % suffix
+
+            sel = ['"%s"' % c_content, '"%s"' % c_time,
+                   '"%s"' % c_type if c_type else "NULL",
+                   '"%s"' % c_sid if c_sid else "NULL",
+                   '"%s"' % c_comp if c_comp else "NULL"]
+            sql = 'SELECT %s FROM "%s" ORDER BY "%s"' % (", ".join(sel), t, c_time)
+            try:
+                rows = list(con.execute(sql))
+            except Exception:
+                continue
+
+            for raw, ts, mtype, sid, comp in rows:
+                try:
+                    ts = int(ts or 0)
+                except Exception:
+                    ts = 0
+                if ts and ts < 100000000000:
+                    ts *= 1000
+
+                kind = KIND.get(_to_int(mtype), "other")
+                text = decode_content(raw)
+                if not text and comp not in (None, ""):
+                    text = decode_content(comp)
+
+                sender = None
+                if sid not in (None, ""):
+                    try:
+                        uname = name2id.get(int(sid))
+                    except Exception:
+                        uname = None
+                    if uname:
+                        sender = uname
+                if mine and sender == mine:
+                    sender = "我"
+                elif sender is None:
+                    sender = "我" if not mine else chat_id
+
+                if mine and chat_id == mine:
+                    chat_disp = "我"
+                elif chat_id == "filehelper":
+                    chat_disp = "文件传输助手"
+                else:
+                    chat_disp = contacts.get(chat_id, chat_id)
+                if sender and sender != "我":
+                    sender = contacts.get(sender, sender)
+
+                content = render(kind, text)
+                if not content:
+                    continue
+                yield {
+                    "chat": chat_disp,
+                    "sender": sender,
+                    "content": content,
+                    "type": kind,
+                    "ts": ts,
+                }
+        if unknown:
+            log("  注意：%d 个会话表没对上名字（通讯录缺失），已按哈希占位" % unknown)
+    finally:
+        con.close()
+
+
+def sibling_shards(db_path):
+    """同一目录下的分片库：message_0..N / MSG / MSG1..N"""
+    base = os.path.dirname(os.path.abspath(db_path))
+    name = os.path.basename(db_path).lower()
+    out = [db_path]
+    try:
+        files = sorted(os.listdir(base))
+    except OSError:
+        return out
+    if re.match(r"^message_\d+\.db$", name):
+        for fn in files:
+            if re.match(r"^message_\d+\.db$", fn.lower()):
+                p = os.path.join(base, fn)
+                if p not in out:
+                    out.append(p)
+    elif re.match(r"^msg\d*\.db$", name):
+        for fn in files:
+            if re.match(r"^msg\d*\.db$", fn.lower()):
+                p = os.path.join(base, fn)
+                if p not in out:
+                    out.append(p)
+    return out
 
 
 def find_message_table(con):
@@ -99,16 +289,18 @@ def load_name_map(con):
 
 
 def load_contacts(db_path):
-    """从同目录的通讯录库里取 显示名，尽量找得到"""
+    """从同目录/上层目录的通讯录库里取 显示名，尽量找得到"""
     result = {}
     base = os.path.dirname(os.path.abspath(db_path))
-    candidates = [
-        db_path,
-        os.path.join(base, "contact.db"),
-        os.path.join(os.path.dirname(base), "contact", "contact.db"),
-        os.path.join(base, "..", "contact", "contact.db"),
-        os.path.join(os.path.dirname(os.path.dirname(base)), "contact", "contact.db"),
-    ]
+    candidates = [db_path]
+    probe = base
+    for _ in range(4):
+        candidates.append(os.path.join(probe, "contact.db"))
+        candidates.append(os.path.join(probe, "contact", "contact.db"))
+        candidates.append(os.path.join(probe, "Contact", "contact.db"))
+        probe = os.path.dirname(probe)
+        if probe in ("", "/") or probe == base:
+            break
     for path in candidates:
         if not os.path.isfile(path):
             continue
@@ -176,10 +368,22 @@ def render(kind, raw):
     return text or "[消息]"
 
 
-def iter_messages(db_path, log=print):
+def iter_messages(db_path, log=print, origin=None):
     """
-    产出归一化消息 dict。
+    产出归一化消息 dict。origin 传原始的加密库路径：解密副本挪到了 work/，
+    靠它才能认出自己的 wxid 和上层 contact.db。
     """
+    ref = origin or db_path
+    con = connect(db_path)
+    try:
+        four = is_4x(con)
+    finally:
+        con.close()
+    if four:
+        for m in iter_messages_4x(db_path, load_contacts(ref), log=log, origin=ref):
+            yield m
+        return
+
     con = connect(db_path)
     try:
         table, rows = find_message_table(con)
@@ -195,7 +399,7 @@ def iter_messages(db_path, log=print):
         c_fwd = pick(cols, FORWARD_COLS)
 
         name_map = load_name_map(con)
-        contacts = load_contacts(db_path)
+        contacts = load_contacts(ref)
 
         log("  消息表 %s，共 %d 行" % (table, rows))
         log("  字段: 内容=%s 会话=%s 时间=%s 类型=%s 发送者=%s" % (c_content, c_talker, c_time, c_type, c_sender))
@@ -246,6 +450,8 @@ def iter_messages(db_path, log=print):
 
             if is_sender in (1, "1", True):
                 sender = "我"
+            elif not sender and not (chat or "").endswith("@chatroom"):
+                sender = chat
 
             if sender and sender in contacts:
                 sender = contacts[sender]
@@ -272,6 +478,31 @@ def _to_int(v):
         return int(v)
     except Exception:
         return -1
+
+
+def dbs_in(folder, depth=3):
+    """给定文件夹里所有 .db，消息库优先、体积降序"""
+    base = os.path.abspath(folder)
+    out = []
+    for root, dirs, files in os.walk(base):
+        level = root[len(base):].count(os.sep)
+        if level >= depth:
+            dirs[:] = []
+        for fn in files:
+            if not fn.lower().endswith(".db"):
+                continue
+            path = os.path.join(root, fn)
+            low = fn.lower()
+            score = 0
+            if low.startswith("message_") or low.startswith("msg"):
+                score = 1
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            out.append((score, size, path))
+    out.sort(key=lambda x: (-x[0], -x[1]))
+    return [(p, s) for _, s, p in out]
 
 
 def discover_dbs():
