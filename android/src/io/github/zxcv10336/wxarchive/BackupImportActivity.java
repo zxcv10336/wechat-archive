@@ -34,6 +34,7 @@ public class BackupImportActivity extends Activity {
     private static final int REQ_FILE = 2001;
     private static final int REQ_DIR = 2002;
     private static final long MIN_DB_SIZE = 64 * 1024;
+    private static final int MAX_DEPTH = 6;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<File> picked = new ArrayList<File>();
@@ -148,6 +149,9 @@ public class BackupImportActivity extends Activity {
                         picked.addAll(inner);
                         for (File x : inner) log("已展开：" + x.getName() + "（" + mb(x.length()) + "）");
                         if (inner.isEmpty()) log("压缩包里没找到 .db。");
+                    } else if (isBackupPackage(f)) {
+                        f.delete();
+                        explainBackupPackage();
                     } else {
                         picked.add(f);
                         log("已选：" + f.getName() + "（" + mb(f.length()) + "）");
@@ -159,6 +163,37 @@ public class BackupImportActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /** 微信「备份聊天记录到电脑」的包，文件头是 RMFH */
+    private static boolean isBackupPackage(File f) {
+        java.io.FileInputStream in = null;
+        try {
+            in = new java.io.FileInputStream(f);
+            byte[] head = new byte[4];
+            if (in.read(head) != 4) return false;
+            return head[0] == 'R' && head[1] == 'M' && head[2] == 'F' && head[3] == 'H';
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void explainBackupPackage() {
+        log("");
+        log("—— 这一份是微信「备份聊天记录到电脑」的加密包（RMFH 容器） ——");
+        log("它只有微信自己能解：加密在手机端 libaff_biz.so 里做，密钥不出手机，");
+        log("电脑端只收到已经加密的文件，手里没有密钥。所以本 App 和 PC 端都解不开它。");
+        log("");
+        log("要读这份记录，现实可行的路：");
+        log("1) 在电脑微信里把这个备份【恢复到手机】；");
+        log("2) 手机微信 → 我 → 设置 → 聊天 → 聊天记录迁移与备份 → 迁移到电脑；");
+        log("3) 电脑微信登录同一个号，记录会落到 xwechat_files\\wxid_xxx\\db_storage\\message；");
+        log("4) 用 PC 端 v1.1.0 工具（已支持 4.x 分片库）取密钥、导出 JSON；");
+        log("5) 回到本 App →「导入数据」→ 选那份 JSON，就能按昵称翻了。");
+        log("");
+        log("如果这个文件夹里同时还有 .db 或 zip，上面已经一起挑出来了，可以直接解析。");
     }
 
     private void scanTree(final Uri tree) {
@@ -175,6 +210,7 @@ public class BackupImportActivity extends Activity {
                     }
                     picked.clear();
                     clues.clear();
+                    int rmfh = 0;
                     for (String[] d : docs) {
                         Uri docUri = DocumentsContract.buildDocumentUriUsingTree(tree, d[0]);
                         try {
@@ -191,6 +227,11 @@ public class BackupImportActivity extends Activity {
                                 log("压缩包 " + d[1] + " → 展开 " + inner.size() + " 个库");
                                 continue;
                             }
+                            if (isBackupPackage(f)) {
+                                rmfh++;
+                                f.delete();
+                                continue;
+                            }
                             if (f.length() < 8192) {
                                 f.delete();
                                 continue;
@@ -202,6 +243,9 @@ public class BackupImportActivity extends Activity {
                         }
                     }
                     if (!clues.isEmpty()) log("顺带找到 " + clues.size() + " 个登录信息文件，没密钥可以点「自动推算」。");
+                    if (rmfh > 0) {
+                        explainBackupPackage();
+                    }
                     log(picked.isEmpty() ? "没有可用的库。" : "共 " + picked.size() + " 个，点「开始解析」。");
                 } catch (final Throwable t) {
                     log("扫描失败：" + t.getMessage());
@@ -229,7 +273,7 @@ public class BackupImportActivity extends Activity {
                 String mime = c.getString(2);
                 long size = c.isNull(3) ? -1 : c.getLong(3);
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    if (depth < 4) walk(tree, id, depth + 1, out);
+                    if (depth < MAX_DEPTH) walk(tree, id, depth + 1, out);
                     continue;
                 }
                 if (name == null) continue;
