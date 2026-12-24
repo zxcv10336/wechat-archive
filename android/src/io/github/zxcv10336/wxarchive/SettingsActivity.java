@@ -6,7 +6,6 @@ import android.content.DialogInterface;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.EditText;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -21,22 +20,6 @@ public class SettingsActivity extends Activity {
             @Override
             public void onClick(View v) {
                 finish();
-            }
-        });
-
-        findViewById(R.id.btnPerm).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                NotificationAccess.openSettings(SettingsActivity.this);
-            }
-        });
-
-        Switch sw = (Switch) findViewById(R.id.swEnabled);
-        sw.setChecked(Prefs.isEnabled(this));
-        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton b, boolean checked) {
-                Prefs.setEnabled(SettingsActivity.this, checked);
             }
         });
 
@@ -77,8 +60,8 @@ public class SettingsActivity extends Activity {
         }
         TextView about = (TextView) findViewById(R.id.tvAbout);
         about.setText("微信归档 v" + version + "\n\n"
-                + "原理：读取系统通知，把微信每条新消息写入本机 SQLite。不 root、不做无障碍读屏、不截图、不联网、不上传。\n\n"
-                + "数据上限：只从授权那一刻开始记录；图片/语音只保留占位文字。要拿完整历史，请用 PC 端工具解密导出后，在这里用「导入数据」并库。");
+                + "主用法：导入微信备份的 .db（或整个文件夹 / 压缩包）。App 自己认加密参数、自己解密，再用库里的通讯录把 wxid 换成昵称。不 root、不读屏、不截图、不联网、不上传。\n\n"
+                + "通知归档是可选项，默认关闭。开了才会在微信来新消息时顺手记一条；不开完全不影响导入、查看和导出。");
     }
 
     @Override
@@ -88,10 +71,6 @@ public class SettingsActivity extends Activity {
     }
 
     private void refresh() {
-        boolean ok = NotificationAccess.isGranted(this);
-        TextView tv = (TextView) findViewById(R.id.tvPerm);
-        tv.setText(ok ? "已授权 · 正在监听微信通知" : "未授权 · 收不到任何消息");
-        tv.setTextColor(ok ? 0xFF2ED573 : 0xFFFFB020);
 
         int[] st = ArchiveDb.get(this).stats();
         TextView info = (TextView) findViewById(R.id.tvDataInfo);

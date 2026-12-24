@@ -8,14 +8,6 @@ public class Prefs {
         return c.getSharedPreferences("prefs", Context.MODE_PRIVATE);
     }
 
-    public static boolean isEnabled(Context c) {
-        return sp(c).getBoolean("enabled", true);
-    }
-
-    public static void setEnabled(Context c, boolean v) {
-        sp(c).edit().putBoolean("enabled", v).apply();
-    }
-
     /** 屏蔽关键词，逗号分隔；命中即不落库 */
     public static String blockKeywords(Context c) {
         return sp(c).getString("block", "");

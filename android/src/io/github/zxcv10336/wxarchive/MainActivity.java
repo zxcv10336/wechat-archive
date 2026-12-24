@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
@@ -25,8 +24,6 @@ public class MainActivity extends Activity {
 
     private ListView list;
     private TextView tvChatCount, tvMsgCount, tvTodayCount, tvStatus, tvStatusHint, tvEmpty;
-    private View dot;
-    private boolean prompted;
     private ChatAdapter adapter;
     private final List<Model.Chat> data = new ArrayList<>();
 
@@ -42,7 +39,6 @@ public class MainActivity extends Activity {
         tvStatus = (TextView) findViewById(R.id.tvStatus);
         tvStatusHint = (TextView) findViewById(R.id.tvStatusHint);
         tvEmpty = (TextView) findViewById(R.id.tvEmpty);
-        dot = findViewById(R.id.dot);
 
         adapter = new ChatAdapter();
         list.setAdapter(adapter);
@@ -73,10 +69,10 @@ public class MainActivity extends Activity {
             }
         });
 
-        findViewById(R.id.btnAuth).setOnClickListener(new View.OnClickListener() {
+        findViewById(R.id.btnImportTop).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                NotificationAccess.openSettings(MainActivity.this);
+                startActivity(new Intent(MainActivity.this, BackupImportActivity.class));
             }
         });
 
@@ -103,40 +99,18 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
-        if (!NotificationAccess.isGranted(this) && !prompted) {
-            prompted = true;
-            new AlertDialog.Builder(this)
-                    .setTitle("需要通知读取权限")
-                    .setMessage("这个 App 不 root、不读屏、不截图。它只读取微信的通知，把每一条新消息写到本地数据库里。\n\n请在弹出的设置页里找到「微信归档」并允许。授权后返回即可开始。")
-                    .setPositiveButton("去授权", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface d, int w) {
-                            NotificationAccess.openSettings(MainActivity.this);
-                        }
-                    })
-                    .setNegativeButton("稍后", null)
-                    .show();
-        }
     }
 
     private void refresh() {
-        boolean ok = NotificationAccess.isGranted(this);
-        tvStatus.setText(ok ? "正在归档" : "未授权通知读取");
-        tvStatusHint.setText(ok
-                ? "微信新消息会自动落库。保持本 App 在后台不被清理，即可持续记录。"
-                : "授权通知读取后开始归档。历史消息无法追溯，可用 PC 端工具导出后导入。");
-
-        GradientDrawable gd = new GradientDrawable();
-        gd.setShape(GradientDrawable.OVAL);
-        gd.setColor(ok ? 0xFF2ED573 : 0xFFFFB020);
-        dot.setBackground(gd);
-
-        findViewById(R.id.btnAuth).setVisibility(ok ? View.GONE : View.VISIBLE);
-
         int[] st = ArchiveDb.get(this).stats();
         tvChatCount.setText(String.valueOf(st[0]));
         tvMsgCount.setText(String.valueOf(st[1]));
         tvTodayCount.setText(String.valueOf(st[2]));
+
+        tvStatus.setText("本地备份 · 不联网");
+        tvStatusHint.setText(st[1] == 0
+                ? "还没有数据。点右上角「导入备份」，选微信备份的 .db 或文件夹，会自动解密并按昵称显示。"
+                : "已入库 " + st[0] + " 个会话 / " + st[1] + " 条消息。全在本机，不上传。");
 
         data.clear();
         data.addAll(ArchiveDb.get(this).chats());

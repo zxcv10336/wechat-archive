@@ -68,25 +68,18 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <View
-                android:id="@+id/dot"
-                android:layout_width="9dp"
-                android:layout_height="9dp"
-                android:background="@drawable/bg_avatar" />
-
             <TextView
                 android:id="@+id/tvStatus"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginLeft="8dp"
                 android:layout_weight="1"
-                android:text="未授权通知读取"
+                android:text="本地备份 · 不联网"
                 android:textColor="@color/text"
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/btnAuth"
+                android:id="@+id/btnImportTop"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_btn"
@@ -94,7 +87,7 @@
                 android:paddingRight="12dp"
                 android:paddingTop="6dp"
                 android:paddingBottom="6dp"
-                android:text="去授权"
+                android:text="导入备份"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -105,7 +98,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:lineSpacingExtra="3dp"
-            android:text="授权后，微信新消息会自动落库到这里。历史消息无法追溯，需要的话用 PC 端工具导出后导入。"
+            android:text="选一个 .db 备份、备份压缩包，或整个装备份的文件夹，App 会自己认参数解密，并用通讯录把 wxid 换成昵称。"
             android:textColor="@color/sub"
             android:textSize="12sp" />
     </LinearLayout>
@@ -253,7 +246,7 @@
         android:layout_height="wrap_content"
         android:layout_marginBottom="24dp"
         android:gravity="center"
-        android:text="还没有归档数据"
+        android:text="还没有数据——点右上角「导入备份」"
         android:textColor="@color/sub"
         android:textSize="13sp"
         android:visibility="gone" />

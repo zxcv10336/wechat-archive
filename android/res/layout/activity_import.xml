@@ -40,7 +40,7 @@
         android:layout_height="wrap_content"
         android:paddingLeft="16dp"
         android:paddingRight="16dp"
-        android:text="选一个 .db 备份或装备份的文件夹。App 会自己认加密参数，用通讯录把 wxid 换成昵称再入库。加密库需要填密钥。"
+        android:text="选一个 .db 备份、备份压缩包（.zip），或者整个装备份的文件夹（往下找 4 层）。App 自己认加密参数、自己解密，再用通讯录把 wxid 换成昵称。加密库要填密钥。"
         android:textColor="@color/sub"
         android:textSize="12sp"
         android:lineSpacingExtra="3dp" />

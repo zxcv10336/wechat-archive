@@ -36,7 +36,20 @@ public class BackupReader {
     private static final String[] TYPE_COLS = {"type", "Type", "local_type", "message_type"};
     private static final String[] SEND_COLS = {"isSend", "IsSender", "is_sender", "status"};
 
+    private static final Log SILENT = new Log() {
+        @Override
+        public void log(String s) {
+        }
+    };
+
     public static Result importDb(Context ctx, File db, Log log) throws Exception {
+        return importDb(ctx, db, null, log);
+    }
+
+    /**
+     * @param preloaded 已经合好的「wxid → 名字」表（消息库和通讯录库分开时必须先合），可为 null
+     */
+    public static Result importDb(Context ctx, File db, Map<String, String> preloaded, Log log) throws Exception {
         Result result = new Result();
 
         SQLiteDatabase d = SQLiteDatabase.openDatabase(
@@ -45,7 +58,10 @@ public class BackupReader {
             List<String> tables = tables(d);
             if (tables.isEmpty()) throw new Exception("库里没有表，可能不是有效备份");
 
-            Map<String, String> names = loadContacts(d, tables, log);
+            Map<String, String> names = preloaded == null
+                    ? new HashMap<String, String>()
+                    : new HashMap<String, String>(preloaded);
+            names.putAll(loadContacts(d, tables, log));
 
             String msgTable = pickMessageTable(d, tables);
             if (msgTable == null) throw new Exception("找不到消息表（message / MSG）");
@@ -59,7 +75,6 @@ public class BackupReader {
 
             result.schema = msgTable + "(" + cTalker + "," + cContent + "," + cTime + ")";
             log.log("消息表：" + msgTable + "，" + count(d, msgTable) + " 行");
-            log.log("通讯录：" + names.size() + " 个联系人");
 
             String sql = "SELECT "
                     + q(cContent) + ", " + q(cTime) + ", "
@@ -69,7 +84,7 @@ public class BackupReader {
                     + " FROM " + q(msgTable) + " ORDER BY " + q(cTime);
 
             ArchiveDb adb = ArchiveDb.get(ctx);
-            Set<String> chats = new HashSet<>();
+            Set<String> chats = new HashSet<String>();
             adb.beginBulk();
             boolean ok = false;
             Cursor c = null;
@@ -124,10 +139,36 @@ public class BackupReader {
         return result;
     }
 
+    /** 只取通讯录，用来把分开的通讯录库和消息库拼起来 */
+    public static Map<String, String> contacts(File db) {
+        SQLiteDatabase d = null;
+        try {
+            d = SQLiteDatabase.openDatabase(db.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            return loadContacts(d, tables(d), SILENT);
+        } catch (Throwable t) {
+            return new HashMap<String, String>();
+        } finally {
+            if (d != null) d.close();
+        }
+    }
+
+    /** 这个库能不能当消息库用 */
+    public static boolean hasMessages(File db) {
+        SQLiteDatabase d = null;
+        try {
+            d = SQLiteDatabase.openDatabase(db.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            return pickMessageTable(d, tables(d)) != null;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (d != null) d.close();
+        }
+    }
+
     // ------------------------------------------------------------------ 结构探测
 
     private static List<String> tables(SQLiteDatabase d) {
-        List<String> out = new ArrayList<>();
+        List<String> out = new ArrayList<String>();
         Cursor c = d.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null);
         while (c.moveToNext()) {
             String n = c.getString(0);
@@ -138,7 +179,7 @@ public class BackupReader {
     }
 
     private static List<String> columns(SQLiteDatabase d, String table) {
-        List<String> out = new ArrayList<>();
+        List<String> out = new ArrayList<String>();
         Cursor c = d.rawQuery("PRAGMA table_info(" + q(table) + ")", null);
         while (c.moveToNext()) out.add(c.getString(1));
         c.close();
@@ -156,7 +197,7 @@ public class BackupReader {
 
     private static String pickMessageTable(SQLiteDatabase d, List<String> tables) {
         String best = null;
-        long bestRows = -1;
+        long bestScore = -1;
         for (String t : tables) {
             List<String> cols = columns(d, t);
             if (pick(cols, CONTENT_COLS) == null) continue;
@@ -165,8 +206,8 @@ public class BackupReader {
             boolean looksLikeMsg = t.equalsIgnoreCase("message") || t.equalsIgnoreCase("MSG")
                     || t.toLowerCase().startsWith("msg");
             long score = looksLikeMsg ? n + 1000000000L : n;
-            if (score > bestRows) {
-                bestRows = score;
+            if (score > bestScore) {
+                bestScore = score;
                 best = t;
             }
         }
@@ -186,7 +227,7 @@ public class BackupReader {
 
     /** rcontact / contact：username → 备注 > 昵称 > 别名 > username */
     private static Map<String, String> loadContacts(SQLiteDatabase d, List<String> tables, Log log) {
-        Map<String, String> map = new HashMap<>();
+        Map<String, String> map = new HashMap<String, String>();
         for (String t : tables) {
             if (!t.equalsIgnoreCase("rcontact") && !t.equalsIgnoreCase("contact")
                     && !t.equalsIgnoreCase("stranger")) {
@@ -234,7 +275,6 @@ public class BackupReader {
         if (wxid == null) return "(未知)";
         String n = names.get(wxid);
         if (n != null && !n.isEmpty()) return n;
-        if (wxid.endsWith("@chatroom")) return wxid;
         return wxid;
     }
 

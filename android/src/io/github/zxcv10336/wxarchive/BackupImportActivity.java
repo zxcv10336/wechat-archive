@@ -19,23 +19,29 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
- * 导入微信备份：选文件或文件夹 → 自动认加密参数 → 解密 → 按昵称入库。
+ * 导入微信备份：选文件 / 文件夹 / 压缩包 → 自动认加密参数 → 解密 → 按昵称入库。
+ * 全程不需要通知权限。
  */
 public class BackupImportActivity extends Activity {
 
     private static final int REQ_FILE = 2001;
     private static final int REQ_DIR = 2002;
+    private static final long MIN_DB_SIZE = 64 * 1024;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final List<File> picked = new ArrayList<>();
+    private final List<File> picked = new ArrayList<File>();
 
     private TextView tvLog;
     private EditText etKey;
     private ScrollView scroll;
-    private boolean running;
+    private volatile boolean running;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -116,15 +122,25 @@ public class BackupImportActivity extends Activity {
     }
 
     private void copyOne(final Uri uri) {
-        log("正在读取文件…");
+        log("正在读取…");
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    File f = copyIn(uri, nameOf(uri));
+                    String name = nameOf(uri);
+                    File f = copyIn(uri, name);
                     picked.clear();
-                    picked.add(f);
-                    log("已选：" + f.getName() + "（" + mb(f.length()) + "）");
+                    if (name.toLowerCase().endsWith(".zip")) {
+                        log("压缩包，正在展开里面的库…");
+                        List<File> inner = unzip(f);
+                        f.delete();
+                        picked.addAll(inner);
+                        for (File x : inner) log("已展开：" + x.getName() + "（" + mb(x.length()) + "）");
+                        if (inner.isEmpty()) log("压缩包里没找到 .db。");
+                    } else {
+                        picked.add(f);
+                        log("已选：" + f.getName() + "（" + mb(f.length()) + "）");
+                    }
                     log("点「开始解析」入库。");
                 } catch (final Throwable t) {
                     log("读取失败：" + t.getMessage());
@@ -134,15 +150,15 @@ public class BackupImportActivity extends Activity {
     }
 
     private void scanTree(final Uri tree) {
-        log("正在扫描文件夹里的 .db…");
+        log("正在扫描文件夹…");
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    List<String[]> docs = new ArrayList<>();
+                    List<String[]> docs = new ArrayList<String[]>();
                     walk(tree, DocumentsContract.getTreeDocumentId(tree), 0, docs);
                     if (docs.isEmpty()) {
-                        log("这个文件夹里没找到 .db 备份。");
+                        log("这个文件夹里没找到可用的备份库（.db / 压缩包）。");
                         return;
                     }
                     picked.clear();
@@ -150,8 +166,15 @@ public class BackupImportActivity extends Activity {
                         Uri docUri = DocumentsContract.buildDocumentUriUsingTree(tree, d[0]);
                         try {
                             File f = copyIn(docUri, d[1]);
+                            if (d[1].toLowerCase().endsWith(".zip")) {
+                                List<File> inner = unzip(f);
+                                f.delete();
+                                picked.addAll(inner);
+                                log("压缩包 " + d[1] + " → 展开 " + inner.size() + " 个库");
+                                continue;
+                            }
                             if (f.length() < 8192) {
-                                log("跳过（太小）：" + d[1]);
+                                f.delete();
                                 continue;
                             }
                             picked.add(f);
@@ -168,6 +191,7 @@ public class BackupImportActivity extends Activity {
         }).start();
     }
 
+    /** 深度 4，主要看体积和常见命名，避免漏掉没后缀的库 */
     private void walk(Uri tree, String parentId, int depth, List<String[]> out) {
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
         Cursor c = null;
@@ -186,22 +210,40 @@ public class BackupImportActivity extends Activity {
                 String mime = c.getString(2);
                 long size = c.isNull(3) ? -1 : c.getLong(3);
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    if (depth < 3) walk(tree, id, depth + 1, out);
+                    if (depth < 4) walk(tree, id, depth + 1, out);
                     continue;
                 }
                 if (name == null) continue;
                 String lower = name.toLowerCase();
-                boolean looksDb = lower.endsWith(".db") || lower.endsWith(".sqlite")
-                        || lower.startsWith("enmicromsg") || lower.contains("microMsg".toLowerCase());
-                if (!looksDb) continue;
                 if (lower.endsWith("-wal") || lower.endsWith("-shm") || lower.endsWith("-journal")) continue;
-                if (size > 0 && size < 8192) continue;
-                out.add(new String[]{id, name});
+                if (lower.endsWith(".zip")) {
+                    out.add(new String[]{id, name});
+                    continue;
+                }
+                if (isMedia(lower)) continue;
+                boolean likely = lower.endsWith(".db") || lower.endsWith(".sqlite")
+                        || lower.endsWith(".sqlite3") || lower.endsWith(".bin")
+                        || lower.contains("enmicromsg") || lower.contains("micromsg")
+                        || lower.contains("message") || lower.contains("contact")
+                        || lower.indexOf('.') < 0;
+                boolean bigEnough = size < 0 || size >= MIN_DB_SIZE;
+                if (likely || bigEnough) out.add(new String[]{id, name});
             }
         } catch (Throwable ignored) {
         } finally {
             if (c != null) c.close();
         }
+    }
+
+    private static boolean isMedia(String lower) {
+        String[] skip = {".jpg", ".jpeg", ".png", ".gif", ".mp4", ".mp3", ".amr", ".silk",
+                ".m4a", ".wav", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+                ".apk", ".mov", ".avi", ".webp", ".heic", ".dat", ".txt", ".log",
+                ".xml", ".json", ".html", ".htm"};
+        for (String s : skip) {
+            if (lower.endsWith(s)) return true;
+        }
+        return false;
     }
 
     private String nameOf(Uri uri) {
@@ -245,6 +287,41 @@ public class BackupImportActivity extends Activity {
         return out;
     }
 
+    private List<File> unzip(File zip) throws Exception {
+        List<File> out = new ArrayList<File>();
+        File dir = new File(getFilesDir(), "import");
+        if (!dir.exists()) dir.mkdirs();
+        ZipInputStream zin = new ZipInputStream(new java.io.BufferedInputStream(
+                new java.io.FileInputStream(zip)));
+        try {
+            ZipEntry e;
+            int guard = 0;
+            byte[] buf = new byte[1024 * 1024];
+            while ((e = zin.getNextEntry()) != null && guard < 500) {
+                guard++;
+                if (e.isDirectory()) continue;
+                String n = e.getName() == null ? "" : e.getName();
+                String lower = n.toLowerCase();
+                if (!(lower.endsWith(".db") || lower.endsWith(".sqlite") || lower.contains("enmicromsg"))) {
+                    continue;
+                }
+                File f = new File(dir, safe(new File(n).getName()));
+                FileOutputStream fos = new FileOutputStream(f);
+                try {
+                    int r;
+                    while ((r = zin.read(buf)) > 0) fos.write(buf, 0, r);
+                } finally {
+                    fos.close();
+                }
+                if (f.length() > 8192) out.add(f);
+                else f.delete();
+            }
+        } finally {
+            zin.close();
+        }
+        return out;
+    }
+
     private static String safe(String name) {
         return name.replaceAll("[^\\w\\.\\-]", "_");
     }
@@ -254,76 +331,95 @@ public class BackupImportActivity extends Activity {
     private void start() {
         if (running) return;
         if (picked.isEmpty()) {
-            toast("先选备份文件或文件夹");
+            toast("先选备份文件、压缩包或文件夹");
             return;
         }
         final String keyText = etKey.getText() == null ? "" : etKey.getText().toString().trim();
         running = true;
         log("");
-        log("=== 开始解析 ===");
+        log("=== 开始解析 " + picked.size() + " 个文件 ===");
 
         new Thread(new Runnable() {
             @Override
             public void run() {
+                List<File> ready = new ArrayList<File>();
                 int total = 0;
                 int chats = 0;
                 try {
+                    // 一、把每个文件弄成能读的明文库
                     for (File f : picked) {
                         log("— " + f.getName() + "（" + mb(f.length()) + "）");
-                        File db = f;
-
                         try {
                             long free = new StatFs(getFilesDir().getAbsolutePath()).getAvailableBytes();
                             if (free < f.length() * 2) {
-                                log("提示：剩余空间 " + mb(free) + "，可能不足以解密这个库。");
+                                log("提示：剩余空间 " + mb(free) + "，可能不够解密这个库。");
                             }
                         } catch (Throwable ignored) {
                         }
 
                         if (SqlCipher.isPlainSqlite(f)) {
-                            log("明文 SQLite，直接解析。");
-                        } else {
-                            if (keyText.isEmpty()) {
-                                log("这是加密库，需要密钥：填 64 位十六进制密钥（或旧版 7 位口令）后重试。");
-                                continue;
-                            }
-                            byte[] raw = SqlCipher.parseHexKey(keyText);
-                            SqlCipher.Params p = raw != null
-                                    ? SqlCipher.probeRaw(f, raw)
-                                    : SqlCipher.probePass(f, keyText);
-                            if (p == null) {
-                                log("密钥对不上，或这个库的参数不在支持范围（页大小/预留/HMAC 组合）。");
-                                continue;
-                            }
-                            log("匹配参数：" + p.label
-                                    + (raw == null ? "，口令模式" : "，原始密钥"));
-
-                            File plain = new File(f.getParentFile(), f.getName() + ".plain.db");
-                            if (plain.exists() && !plain.delete()) log("旧的缓存文件删不掉，可能覆盖失败。");
-                            long t0 = System.currentTimeMillis();
-                            boolean ok = SqlCipher.decrypt(f, plain, raw,
-                                    raw == null ? keyText : null, p, SqlCipher.lastIterations(),
-                                    new SqlCipher.Progress() {
-                                        private int last = -1;
-
-                                        @Override
-                                        public void onProgress(int percent) {
-                                            if (percent / 10 != last) {
-                                                last = percent / 10;
-                                                log("解密 " + percent + "%");
-                                            }
-                                        }
-                                    });
-                            if (!ok || !plain.exists() || plain.length() == 0) {
-                                log("解密产出为空，放弃这个库。");
-                                continue;
-                            }
-                            log("解密完成，用时 " + ((System.currentTimeMillis() - t0) / 1000) + " 秒");
-                            Prefs.setLastKey(BackupImportActivity.this, keyText);
-                            db = plain;
+                            log("明文 SQLite。");
+                            ready.add(f);
+                            continue;
                         }
+                        if (keyText.isEmpty()) {
+                            log("这是加密库，需要密钥：填 64 位十六进制（或旧版 7 位口令）后重试。");
+                            continue;
+                        }
+                        byte[] raw = SqlCipher.parseHexKey(keyText);
+                        SqlCipher.Params p = raw != null
+                                ? SqlCipher.probeRaw(f, raw)
+                                : SqlCipher.probePass(f, keyText);
+                        if (p == null) {
+                            log("密钥对不上，或参数不在支持范围（页大小/预留/HMAC）。");
+                            continue;
+                        }
+                        log("匹配参数：" + p.label + (raw == null ? "，口令模式" : "，原始密钥"));
 
-                        BackupReader.Result r = BackupReader.importDb(BackupImportActivity.this, db,
+                        File plain = new File(f.getParentFile(), f.getName() + ".plain.db");
+                        if (plain.exists() && !plain.delete()) log("旧缓存删不掉，可能覆盖失败。");
+                        long t0 = System.currentTimeMillis();
+                        boolean ok = SqlCipher.decrypt(f, plain, raw,
+                                raw == null ? keyText : null, p, SqlCipher.lastIterations(),
+                                new SqlCipher.Progress() {
+                                    private int last = -1;
+
+                                    @Override
+                                    public void onProgress(int percent) {
+                                        if (percent / 20 != last) {
+                                            last = percent / 20;
+                                            log("解密 " + percent + "%");
+                                        }
+                                    }
+                                });
+                        if (!ok || !plain.exists() || plain.length() == 0) {
+                            log("解密产出为空，跳过。");
+                            continue;
+                        }
+                        log("解密完成，用时 " + ((System.currentTimeMillis() - t0) / 1000) + " 秒");
+                        Prefs.setLastKey(BackupImportActivity.this, keyText);
+                        ready.add(plain);
+                    }
+
+                    if (ready.isEmpty()) {
+                        log("");
+                        log("=== 没有能读的库，结束 ===");
+                        return;
+                    }
+
+                    // 二、先把所有库里的通讯录合起来（通讯录和消息分开存时，靠这一步才能翻译昵称）
+                    Map<String, String> names = new HashMap<String, String>();
+                    for (File f : ready) names.putAll(BackupReader.contacts(f));
+                    log("");
+                    log("通讯录合计 " + names.size() + " 个名字");
+
+                    // 三、逐个导消息
+                    for (File f : ready) {
+                        if (!BackupReader.hasMessages(f)) {
+                            log("跳过（没有消息表）：" + f.getName());
+                            continue;
+                        }
+                        BackupReader.Result r = BackupReader.importDb(BackupImportActivity.this, f, names,
                                 new BackupReader.Log() {
                                     @Override
                                     public void log(String s) {
@@ -333,10 +429,8 @@ public class BackupImportActivity extends Activity {
                         total += r.messages;
                         chats += r.chats;
                         log("→ 会话 " + r.chats + " 个，新增消息 " + r.messages + " 条");
-
-                        if (db != f) db.delete();
-                        f.delete();
                     }
+
                     log("");
                     log("=== 完成：新增 " + total + " 条消息 / " + chats + " 个会话 ===");
                     if (total == 0) {
@@ -345,6 +439,9 @@ public class BackupImportActivity extends Activity {
                 } catch (final Throwable t) {
                     log("出错：" + t.getClass().getSimpleName() + " " + t.getMessage());
                 } finally {
+                    for (File f : ready) if (f.getName().endsWith(".plain.db")) f.delete();
+                    for (File f : picked) f.delete();
+                    picked.clear();
                     running = false;
                 }
             }
